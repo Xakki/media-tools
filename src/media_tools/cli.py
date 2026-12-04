@@ -4,9 +4,11 @@ import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError, version
 
-from . import photo_dedupe, photo_merge_sidecar, photo_rename, video_move_short, video_tool
+from . import autorotate, photo_dedupe, photo_merge_sidecar, photo_rename, repair, video_move_short, video_tool
 
 COMMANDS = {
+    "autorotate": (autorotate.main, "Normalize photo and video orientation from metadata"),
+    "repair": (repair.main, "Diagnose media and repair separate copies"),
     "dedupe": (photo_dedupe.main, "Find and quarantine duplicates"),
     "rename": (photo_rename.main, "Normalize names"),
     "short-video": (video_move_short.main, "Quarantine short videos"),

@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; font: 100%/1.6 system-ui, sans-serif; }
+body { max-width: 76ch; margin: auto; padding: 1rem clamp(.8rem, 3vw, 2rem) 4rem; overflow-wrap: anywhere; }
+header { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; align-items: baseline; padding-bottom: .7rem; border-bottom: 1px solid GrayText; }
+.gh-link { display: inline-flex; align-items: center; gap: .35rem; }
+.gh-icon { flex: none; }
+h1, h2, h3 { line-height: 1.25; }
+h2 { margin-top: 2rem; }
+pre, code, th { background: color-mix(in srgb, CanvasText 8%, Canvas); }
+code { padding: .1em .2em; }
+pre { overflow: auto; padding: .8rem; border-radius: .3rem; }
+pre code { padding: 0; background: none; }
+table { display: block; overflow: auto; border-collapse: collapse; }
+th, td { padding: .45rem .65rem; border: 1px solid GrayText; vertical-align: top; min-width: 8ch; }

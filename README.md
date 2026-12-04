@@ -1,66 +1,375 @@
 # media-tools
 
-Standalone Python 3.11+ CLI for photo libraries and individual video files. No runtime Python dependencies.
+Локальная командная утилита для фототеки и отдельных видео: поиск дублей, нормализация имён, карантин коротких роликов, перенос метаданных Google Takeout и обработка видео. Нужен Python 3.11 или новее; сторонних Python-пакетов для работы CLI нет. Внешние программы нужны только для отдельных операций.
 
-## Quickstart
+## Установка и быстрый старт
 
 ```sh
+git clone https://github.com/Xakki/media-tools.git
+cd media-tools
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
 media-tools --version
-python -m media_tools --help
-
-media-tools dedupe --root /path/to/library --mode dup
-media-tools dedupe --root /path/to/library --plan /path/to/dedupe-plan-dup-XXXX.json --apply
-media-tools dedupe --root /path/to/library --revert      # preview restore
-media-tools dedupe --root /path/to/library --revert --apply
-media-tools rename /path/to/library --spaces _ --case lower
-media-tools short-video --root /path/to/library --max-seconds 5
-media-tools sidecar --root /path/to/library
-media-tools video info /path/to/input.mp4
-media-tools video render /path/to/input.mp4 /path/to/rendered.mp4 --profile mp4-h264 --apply
-media-tools video stabilize /path/to/input.mp4 /path/to/stabilized.mp4 --apply
+media-tools --help
 ```
 
-Run `media-tools COMMAND --help` or `media-tools video stabilize --help` for options. Use `--apply` only after reviewing the dry run. For rename rollback, supply the original roots and `--rollback JOURNAL`; add `--apply` to restore. Video `--preview` is distinct from dry run: with `--apply`, it permits reported metadata or auxiliary-stream changes (for example different MP4 container brands).
+Без установки пакета, из корня клона: `PYTHONPATH=src python3 -m media_tools --help`. В любом примере ниже можно заменить `media-tools` на `PYTHONPATH=src python3 -m media_tools`.
 
-## Native dependencies
+### Запуск из Make
 
-- Exact dedupe uses Python alone: known photo/video extensions, file-size groups and SHA-256. No Czkawka needed.
-- Similarity (`dedupe --mode image|video`) requires a native Czkawka CLI supporting JSON output; use `--czkawka /path/to/czkawka_cli` and `--cache-dir DIR` if needed. Similar videos require `ffprobe`; ExifTool improves metadata ranking when installed.
-- `short-video` needs `ffprobe`. `video` needs `ffprobe` for inspection, and FFmpeg with encoders matching the selected profile for rendering (e.g. `libx264`). `video stabilize` additionally needs the `vidstabdetect` and `vidstabtransform` filters.
-- `sidecar` needs native `exiftool` on `PATH` when processing metadata. It supports Google Takeout sidecars for JPEG, HEIC and MP4/MOV/M4V.
+Из корня клона, без установки Python-пакета (GNU Make и Python 3.11+):
 
-For Linux x86-64 on Debian 13, this optional setup installs pinned Czkawka 12.0.2 and ExifTool 13.25 into the ignored `.tools/` directory, without `sudo`. It uses `gh` (with access to GitHub releases), `apt`, `dpkg-deb` and `sha256sum` to fetch and verify official artifacts. ExifTool requires Perl on `PATH`. Install FFmpeg and ffprobe separately (on Debian, the `ffmpeg` package); the build needs the `vidstabdetect` and `vidstabtransform` filters and `libx264`. The CLI never downloads tools at runtime.
+```sh
+make
+cp .env.example .env  # один раз, если файла ещё нет
+# Отредактируйте .env: укажите LIBRARY и при желании DEDUPE_OPTS с --workdir.
+make dedupe
+# Проверьте предложения; укажите путь из строки «plan: …»:
+make dedupe-plan DEDUPE_PLAN='/path/to/private-work/dedupe-plan-dup-XXXX.json'
+# Только после проверки, с тем же корнем и тем же планом:
+make dedupe-apply DEDUPE_PLAN='/path/to/private-work/dedupe-plan-dup-XXXX.json'
+```
+
+| Цели | Обязательные пути | Назначение и настройки |
+| --- | --- | --- |
+| `help` (по умолчанию) | — | Список целей |
+| `install-natives` | — | `tools/setup-native.sh`: необязательная локальная установка нативных инструментов, требует сети |
+| `test`, `test-media` | — | Синтетические тесты CLI/Make и отдельный нативный стенд соответственно |
+| `dedupe` | `LIBRARY` | Поиск и запись плана; `DEDUPE_MODE` (`dup` по умолчанию, также `image`/`video`), `DEDUPE_OPTS` |
+| `dedupe-plan`, `dedupe-apply` | `LIBRARY`, `DEDUPE_PLAN` | Проверка или применение **сохранённого** плана, без нового поиска; `DEDUPE_OPTS`, необязательный `DEDUPE_MODE` сверяется с планом |
+| `dedupe-revert`, `dedupe-revert-apply` | `LIBRARY` | Возврат из карантина; `DEDUPE_REVERT_OPTS` |
+| `rename`, `rename-apply` | `LIBRARY` | Нормализация имён; `RENAME_OPTS`, необязательный путь `RENAME_JOURNAL` для записи журнала |
+| `rename-rollback`, `rename-rollback-apply` | `LIBRARY`, `RENAME_JOURNAL` | Возврат имён по журналу; `RENAME_ROLLBACK_OPTS` (например, `--run ID`) |
+| `short-video`, `short-video-apply` | `LIBRARY` | Поиск коротких видео и карантин; `SHORT_VIDEO_OPTS` |
+| `short-video-revert`, `short-video-revert-apply` | `LIBRARY` | Возврат из карантина; `SHORT_VIDEO_REVERT_OPTS` |
+| `sidecar`, `sidecar-apply` | `LIBRARY` | Обработка метаданных Google Takeout; `SIDECAR_OPTS` |
+| `sidecar-revert`, `sidecar-revert-apply` | `LIBRARY` | Возврат метаданных/sidecar из архива; `SIDECAR_REVERT_OPTS` |
+| `video-info` | `VIDEO_INPUT` | Чтение сведений о видео |
+| `video-render`, `video-render-apply` | `VIDEO_INPUT`, `VIDEO_OUTPUT` | Планирование или запись результата; `VIDEO_RENDER_OPTS` |
+| `video-stabilize`, `video-stabilize-apply` | `VIDEO_INPUT`, `VIDEO_OUTPUT` | Планирование или запись стабилизированного видео; `VIDEO_STABILIZE_OPTS` |
+
+Без `-apply` исходные медиа не изменяются; CLI может сохранить план, кеш или журнал ошибок. Указывайте отдельные служебные пути; Make требует задавать `--plan-out` и `--error-log` вне `LIBRARY`. `VIDEO_OUTPUT` должен быть новым файлом в существующем каталоге. При восстановлении из карантина CLI сам находит журнал; если задан нестандартный `--dest`, укажите тот же путь в соответствующих `*_REVERT_OPTS`. `rename-rollback-apply` по умолчанию пишет отметки об откате рядом с `RENAME_JOURNAL`.
+
+Профиль по умолчанию — `.env` в корне клона, если он существует. Другой профиль: `make rename ENV_FILE='/path/to/private profile.env'`; указанный непустой путь должен существовать. Относительные пути считаются от каталога запуска рецепта Make, а не от каталога профиля. Приоритет: явное присваивание Make, затем экспортированная переменная, затем профиль. Даже пустое явное значение перекрывает профиль. Пустые обязательные пути запрашиваются только при вводе с терминала (запускайте цели по одной); при EOF или без терминала команда остановится. Запрос не меняет профиль. Не заполняйте профиль путями к единственной копии фототеки для первого запуска.
+
+Формат профиля: UTF‑8, одна запись `KEY=VALUE` на строку, пустые строки и строки с `#` в начале игнорируются. Пробелы по краям записи и некавыченного значения отбрасываются; одна внешняя пара `'…'` или `"…"` сохраняет содержимое как есть. Встроенный `#` — часть значения; подстановок, экранирования и `export` нет. Повторный ключ заменяет предыдущий; неизвестные ключи не применяются. Не храните рабочий `.env` в Git.
+
+В `*_OPTS` используются полные флаги из справки CLI и кавычки для отдельных значений: `RENAME_OPTS='--spaces _ --plan-out "/path/to/private work/plan.json"'`. Это разбиение на аргументы, а не ввод команд оболочки. Пути корня, плана и выхода передаются отдельно; `--apply`, `--revert`, `--rollback`, `--plan`, `--root` и дополнительные позиционные аргументы из `*_OPTS` не принимаются. Задавайте `--czkawka` только для доверенного бинарника. Make добавляет существующий `.tools/bin` в начало `PATH`; необязательные параметры, которых нет в профиле, оставляет CLI.
+
+### Запуск CLI
+
+В той же оболочке задайте свои пути: `LIBRARY` — существующий каталог (для первого опыта лучше взять копию небольшой выборки), `WORK` — новый закрытый каталог для результатов **вне фототеки** и репозитория. `INPUT` нужен только для примеров одиночного видео; замените его на путь к существующему MP4. Кавычки вокруг переменных сохраняйте.
+
+```sh
+LIBRARY="$HOME/Private Media/Library Copy"
+WORK="$HOME/Private Media/media-tools-run-01"
+INPUT="$HOME/Private Media/Video Input/clip.mp4"
+(umask 077; mkdir -p "$WORK")
+media-tools dedupe --root "$LIBRARY" --mode dup --workdir "$WORK"
+```
+
+Команда найдёт точные дубли, покажет предложения и напечатает `plan: …`, не перемещая файлы. Справка по каждой операции: `media-tools КОМАНДА --help`, а для видео — например `media-tools video stabilize --help`.
+
+| Команда | Что делает | Внешние программы |
+| --- | --- | --- |
+| `dedupe --mode dup` | Ищет побайтовые дубли известных форматов фото и видео | Нет |
+| `dedupe --mode image` | Ищет визуально похожие фото | Czkawka CLI с JSON-выводом; ExifTool опционально для оценки метаданных |
+| `dedupe --mode video` | Ищет визуально похожие видео | Czkawka CLI с JSON-выводом и `ffprobe`; ExifTool опционально |
+| `rename` | Нормализует имена файлов и каталогов | Нет; для `--translit` есть встроенная таблица кириллицы, при наличии используется `unidecode` |
+| `short-video` | Перемещает ролики короче порога в карантин | `ffprobe` для поиска |
+| `sidecar` | Переносит данные из JSON Google Takeout в исходные медиа и убирает обработанные JSON в архив | Нативный `exiftool` в `PATH` для чтения и записи тегов |
+| `video info` (`inspect`) | Показывает сведения о контейнере и потоках одного видео | `ffprobe` |
+| `video render` (`process`) | Перекодирует одно видео в отдельный файл | `ffprobe`, FFmpeg с кодировщиком выбранного профиля |
+| `video stabilize` | Стабилизирует одно видео в два прохода | То же, плюс фильтры `vidstabdetect` и `vidstabtransform` |
+
+### Внешние программы
+
+Бинарники не входят в пакет, CLI не скачивает их при запуске. Подойдут совместимые системные программы в `PATH`. Для Czkawka можно явно задать `--czkawka /путь/к/czkawka_cli`. На Debian FFmpeg и `ffprobe` устанавливаются отдельно (пакет `ffmpeg`); наличие нужных фильтров и кодировщиков зависит от сборки.
+
+На проверенной платформе Debian 13 (Linux x86_64) необязательный скрипт `tools/setup-native.sh` скачивает официальные Czkawka **12.0.2** и ExifTool **13.25**, проверяет SHA-256 и размещает их в игнорируемом `.tools/` без `sudo`. Нужны `gh` с доступом к релизам GitHub, `apt` с доступом к указанной версии пакета, `dpkg-deb`, `sha256sum` и Perl для ExifTool. На другой платформе используйте свои совместимые сборки.
 
 ```sh
 sh tools/setup-native.sh
 export PATH="$PWD/.tools/bin:$PATH"
 czkawka_cli --version
 exiftool -ver
+ffprobe -version
 ffmpeg -hide_banner -filters | grep vidstab
-ffmpeg -hide_banner -encoders | grep libx264
+ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265|h264_nvenc'
 ```
 
-System installations on `PATH` work too; use `--czkawka` to override the Czkawka executable.
+## Безопасный порядок работы
 
-## Safety and artifacts
+- Корень фототеки или входной файл всегда задаётся явно. Перед массовым запуском сделайте резервную копию. Не меняйте дерево и не запускайте параллельно программы, которые пишут в эти файлы, между проверкой и применением.
+- Без `--apply` команды изменений не трогают медиа: они просматривают данные и могут писать планы, диагностические журналы и кэш. Для `video info` и справки `--apply` не нужен. Сам по себе `--apply` выполняет прямую операцию; с `--revert` или `--rollback` он **восстанавливает**. Сначала запускайте именно нужный режим без `--apply`, проверяйте вывод и только потом подтверждайте действие. Операции по партиям не являются одной транзакцией.
+- Состояние по умолчанию: `$XDG_STATE_HOME/media-tools` или `~/.local/state/media-tools`; общий журнал ошибок — `errors.jsonl` там же. Меняйте его через `--error-log`. `--workdir` задаёт рабочий каталог для `dedupe` (по умолчанию подкаталог `dedupe`) и `sidecar` (подкаталог `sidecar`). Кэш Czkawka (`--cache-dir`) по умолчанию находится в `$XDG_CACHE_HOME/media-tools/czkawka` или `~/.cache/media-tools/czkawka`. Планы, параметры путей, журналы и видеоотчёты могут раскрывать имена и метаданные: храните их приватно.
+- Для пакетной обработки `--batch-size` по умолчанию 500, `--max-batches 0` означает без ограничения. Лимит относится к циклу соответствующей операции, а не обязательно к сканированию дерева или восстановлению; особенности по командам ниже. Не переносите и не редактируйте журналы карантина вручную, если собираетесь восстанавливать файлы.
 
-- A library root or video input is always explicit; there is no default library. Do not edit the library concurrently with a job. Keep a backup before applying bulk changes.
-- All media writes and restores require `--apply`. Dry runs can write plans, diagnostic logs or cache data. Default state is under `$XDG_STATE_HOME/media-tools` (fallback `~/.local/state/media-tools`); Czkawka cache uses `$XDG_CACHE_HOME/media-tools` (fallback `~/.cache/media-tools`). `--workdir`, `--error-log`, `--journal` and `--cache-dir` override the relevant paths. Keep overrides outside the package and away from library originals.
-- Dedupe and short-video quarantine rather than delete. Move journals stay with held files under `_duplicates` and `_short_video`; their destinations must stay below the explicit root. Saved dedupe plans retain the root, move/keep paths, and content fingerprints for both files and any moved sidecar. Rejecting a stale/unsafe entry rejects the entire plan before moving. Regenerate old plans that lack fingerprints. Restore previews do not move files.
-- Sidecar apply writes missing tags into the original media, verifies the tags, and archives the sidecars. Restore moves sidecars back but **does not undo metadata writes**. Sidecars joined to held files are restored via the corresponding quarantine command.
-- Video writes one separate output and an adjacent `<output>.json` report. The output directory must exist and support hard links for no-clobber publication. Neither the source nor an existing output/report is overwritten. Strict mode does not publish on metadata or stream mismatch.
+## Дубли: `dedupe`
 
-## Tests
+`dup` группирует известные расширения по размеру и SHA-256. `image` и `video` ищут кандидатов, а не доказывают идентичность: это могут быть разные кадры, версии монтажа или намеренно сохранённые варианты. Просмотрите сами медиа и сравните, что остаётся (`KEEP`), что перемещается (`MOVE`) и какие группы помечены `CONFLICT`.
 
-After installation, run `python -m unittest discover -s tests -v`. This suite uses synthetic files only; its stabilization smoke test skips if the necessary FFmpeg tools, filters or encoder are missing.
+```sh
+media-tools dedupe --root "$LIBRARY" --workdir "$WORK" --mode dup
+media-tools dedupe --root "$LIBRARY" --workdir "$WORK" --mode image \
+  --image-diff 3 --invariance mirror-flip --show 30
+media-tools dedupe --root "$LIBRARY" --workdir "$WORK" --mode video \
+  --video-tolerance 5 --show 30
+```
 
-For native integration, put at least two visually distinct private JPEGs in `test/example/`, set up the native tools above and run `make test-media`. Missing fixtures or tools fail rather than skip. The suite checks exact and similar photo/video duplicates, strict cutoff (`4.8`, `5.0`, `5.2` seconds), stabilization, rename and Takeout metadata read back with ExifTool. It checks original names and SHA-256 before and after the run. Only independent copies and labeled synthetic videos are modified; outputs, plans and journals are retained in a fresh ignored `test/example-fixed/native-*` directory. Do not commit or share either media directory.
+- `--image-diff` — допустимое перцептивное различие фото (0–40, по умолчанию 3), а `--video-tolerance` — допуск поиска похожих видео (0–20, по умолчанию 5). Чем больше допуск, тем шире поиск и тем внимательнее нужно проверять результат. Даже различие 0 в режиме `image` не означает совпадения байтов. `--invariance mirror-flip-rotate90` расширяет поиск относительно `mirror-flip`, учитывая также повороты на 90°.
+- `--reference "$LIBRARY/Reference"` повышает приоритет папки-эталона внутри корня. Другие экземпляры из неё обычно остаются; `--dedupe-reference` разрешает поместить их в карантин. Если внешний по отношению к эталону экземпляр явно лучше по качеству и имеет не менее чем в 1,15 раза больше пикселей, группа отмечается как конфликт и пропускается; `--trust-reference` сознательно отключает эту защиту. Без эталона учитываются заметные различия в разрешении и битрейте/размере, затем метаданные (если доступны) и длина пути.
+- По умолчанию пропускаются группы, где есть фото и видео с одинаковой основой имени в одном каталоге (например, Live Photo). `--include-live-pairs` снимает защиту, а не гарантирует сохранение пары. `--show` ограничивает только вывод в терминал, не JSON-план.
 
-Both suites accept `MEDIA_TOOLS_CONSOLE=/absolute/path/to/media-tools` to exercise an installed CLI instead of `python -m media_tools`.
+### Проверка сохранённого плана и применение
 
-## Deferred
+Для каждого поиска CLI сохраняет отдельный `dedupe-plan-*.json`. Подставьте **точный путь** из строки `plan:` нужного запуска вместо примера (не выбирайте автоматически самый свежий файл). Проверьте разделы `moves` и `conflicts`, включая `keep`, `move` и причины.
 
-Legacy CuVista batch processing/replacement, repair, AI workflows and the old short-video folder migration are not included.
+```sh
+PLAN="$WORK/dedupe-plan-video-XXXX.json"  # замените на путь из вывода
+media-tools dedupe --root "$LIBRARY" --plan "$PLAN"
+# Отдельным запуском, только после проверки:
+media-tools dedupe --root "$LIBRARY" --plan "$PLAN" --batch-size 500 --apply
+```
+
+`--plan` без `--apply` проверяет файл плана; с `--apply` выполняет его **без нового поиска**. До первого перемещения проверяются корень, пути, режим и отпечатки (включая SHA-256 и время изменения) перемещаемой и оставляемой копий, а также наличие и отпечаток сопровождающего `<медиа>.supplemental-metadata.json`. Один устаревший или небезопасный элемент отклоняет весь план. Если файлы изменились или в старом плане нет отпечатков, выполните новый поиск и заново проверьте результат. Не исправляйте отпечатки вручную. Если применяли `--max-batches`, уже обработанные записи делают прежний план устаревшим: сформируйте новый. Поиск с `--mode … --apply` создаёт и сразу применяет **новый** план; для проверенного списка используйте `--plan`.
+
+### Карантин и возврат дублей
+
+Карантин — `<корень>/_duplicates`; пользовательский `--dest` должен указывать на каталог внутри того же корня. Передавайте один и тот же `--dest` при поиске, проверке, применении и возврате, если использовали нестандартный каталог. Файлы получают имена `<индекс>_<код>_<исходное имя>`: `hash` — точные, `imgN` — перцептивное различие, `vidT` — **допуск поиска**, а не измеренное расстояние. Соседний JSON с точным суффиксом `.supplemental-metadata.json` перемещается под тем же индексом. Журнал `move_info.jsonl` хранит исходные пути, оставленные копии и причины.
+
+```sh
+media-tools dedupe --root "$LIBRARY" --revert
+# Вернуть только группы с этим точным кодом, если он есть в журнале:
+media-tools dedupe --root "$LIBRARY" --revert --revert-match vid5
+media-tools dedupe --root "$LIBRARY" --revert --revert-match vid5 --apply
+```
+
+Чтобы вернуть все доступные записи выбранного карантина, опустите `--revert-match` и на просмотре, и при применении. Не совмещайте `--revert` и `--plan`. `--batch-size` и `--max-batches` управляют перемещением при применении плана, не возвратом и не полнотой поиска. Для обоих карантинов (`dedupe`, `short-video`) возврат не перезаписывает занятые исходные пути: конфликтные записи остаются в `move_info.jsonl`. Возвращённое отмечается в `reverted.jsonl`, а обнаруженные пропажи — в `deleted.jsonl` (из такого журнала удалённое вручную не восстановить). При новом поиске возвращённые исходные пути пропускаются в рамках того же карантина.
+
+## Имена файлов и каталогов: `rename`
+
+Практический набор правил: сохранить регистр основы имени, привести Unicode к NFC, заменить серии пробельных символов на `_`, понизить регистр последнего расширения, применить ограничения всех поддерживаемых платформ (`all`) и предел полного пути 260 символов. Обрабатывать файлы и каталоги, не переименовывая переданные корни. Применять `--trim`, разрешать коллизии суффиксами через `--resolve`, по 500 операций в партии. Шесть исключений ниже проверяются по имени элемента на любой глубине; исключённые каталоги не обходятся. Скрытые имена по умолчанию пропускаются, а по символьным ссылкам на каталоги обход не идёт (сами ссылки могут переименовываться как элементы).
+
+```sh
+rename_library() {
+  media-tools rename "$LIBRARY" \
+    --case keep --unicode NFC --spaces _ --ext lower \
+    --platform all --max-path 260 --scope both --trim --resolve \
+    --batch-size 500 \
+    --exclude '_duplicates' --exclude '_short_video' --exclude '_bad' \
+    --exclude '_merged_sidecars' --exclude '_orphan_sidecars' \
+    --exclude '_repair_backup' "$@"
+}
+RENAME_JOURNAL="$WORK/rename-journal.jsonl"
+rename_library --plan-out "$WORK/rename-preview.json" --error-log "$WORK/rename-preview-errors.jsonl"
+```
+
+`--trim` убирает небуквенные и нецифровые символы (в том числе `_` и скобки) **с краёв основы** после обработки пробелов и регистра, если после обрезки что-то остаётся. Это не удаление пар скобок: например, `Trip (2024).JPG` может стать `Trip_(2024.jpg` — закрывающая скобка находится на краю, а открывающая внутри. Если важна исходная пунктуация, отклоните такой план и пересчитайте без `--trim`. Для намеренного удаления скобок везде есть отдельное правило `--strip-chars '()'`; не добавляйте его без повторной проверки. `--replace 'REGEX=>TEXT'` задаёт повторяемые замены основы; `--truncate` сокращает слишком длинную основу для лимита имени 255 байт, не для общего лимита пути.
+
+`--resolve` (`--on-conflict suffix`) добавляет `_1`, `_2` и т. д. **отдельным элементам**. Например, `Sample.JPG` может получить `Sample_1.jpg`, а его `Sample.JPG.xmp` — нет. Сопоставление sidecar, в том числе по встроенному имени медиа, нужно проверять отдельно. Для более осторожного просмотра уберите `--resolve` и используйте `--on-conflict skip` (это поведение по умолчанию; независимое переименование всё равно требует проверки пар).
+
+Сравните в полном плане `old` и `new_final` (с учётом будущих имён каталогов), проверьте `issues`, коллизии, пары медиа/sidecar и журнал ошибок. `--preview` ограничивает только терминальный вывод; `--plan-out` сохраняет полный JSON или CSV. Если есть неожиданности, остановитесь. **`rename` не загружает сохранённый план:** при `--apply` он снова сканирует дерево. Перед подтверждением убедитесь, что дерево и правила не менялись; для повторной проверки сохраните ещё один dry run и сравните его с первым. Используйте отдельный файл плана и журнал для применения.
+
+```sh
+rename_library --plan-out "$WORK/rename-recheck.json" --error-log "$WORK/rename-recheck-errors.jsonl"
+diff -u "$WORK/rename-preview.json" "$WORK/rename-recheck.json"
+```
+
+Если `diff` показал изменения или журнал выявил проблему, остановитесь и проверьте новый план. Только после проверки запустите отдельно:
+
+```sh
+rename_library --plan-out "$WORK/rename-apply.json" --journal "$RENAME_JOURNAL" \
+  --error-log "$WORK/rename-apply-errors.jsonl" --apply
+```
+
+После применения повторите просмотр, чтобы проверить остаток и пропуски:
+
+```sh
+rename_library --plan-out "$WORK/rename-after.json" --error-log "$WORK/rename-after-errors.jsonl"
+```
+
+При применении сохраняется ID запуска; без `--journal` журнал называется `rename_journal.jsonl` в каталоге состояния. Для отката передайте те же исходные корни и журнал в `--rollback`. В примере `--run` ограничивает откат одним запуском; без него обрабатывается весь журнал в обратном порядке. Сначала посмотрите, что будет возвращено, и проверьте, что старые пути не заняты. `--journal` при откате задаёт каталог для `rename_reverted.jsonl`, а не источник отката; источник — только `--rollback`.
+
+```sh
+RUN_ID='ID_из_вывода_rename'  # замените фактическим значением
+media-tools rename "$LIBRARY" --rollback "$RENAME_JOURNAL" --run "$RUN_ID"
+media-tools rename "$LIBRARY" --rollback "$RENAME_JOURNAL" --run "$RUN_ID" \
+  --journal "$RENAME_JOURNAL" --error-log "$WORK/rename-rollback-errors.jsonl" --apply
+```
+
+Внешние индексы (например, PhotoPrism) не обновляются автоматически ни при переименовании, ни при откате. После проверки файлов отдельно запустите переиндексацию по правилам своей системы.
+
+## Короткие ролики: `short-video`
+
+`--max-seconds` — положительный конечный порог; проверка **строго `<`** по длительности `ffprobe`. При пороге 5 секунд ролик 4,8 с подходит, а 5,0 и 5,2 с — нет. При неизвестной длительности файл не перемещается, случай попадает в журнал ошибок. `--jobs` задаёт параллелизм измерений (по умолчанию 8); `--batch-size` и `--max-batches` ограничивают обработку кандидатов, не возврат. Фото/видео-пары по умолчанию защищены; `--include-live-pairs` снимает эту защиту.
+
+```sh
+media-tools short-video --root "$LIBRARY" --max-seconds 5 --jobs 4 --batch-size 500
+# После проверки списка:
+media-tools short-video --root "$LIBRARY" --max-seconds 5 --jobs 4 --batch-size 500 --apply
+# Возврат: сначала просмотр, затем отдельное подтверждение:
+media-tools short-video --root "$LIBRARY" --revert
+media-tools short-video --root "$LIBRARY" --revert --apply
+```
+
+По умолчанию используется `<корень>/_short_video`, с именами `<индекс>_<исходное имя>`. `--dest` может задать другой каталог внутри корня; повторяйте его для просмотра, применения и возврата. Точный соседний `<видео>.supplemental-metadata.json` переносится вместе с видео под тем же индексом. `move_info.jsonl`, `reverted.jsonl` и `deleted.jsonl` имеют те же роли, что у `dedupe`. `--revert` читает журнал выбранного карантина и не ищет ролики по длительности; `--revert-match` у `short-video` нет.
+
+`short-video --revert` (также `make short-video-revert` и `make short-video-revert-apply`) возвращает файлы только в существующие исходные каталоги. Если каталога нет, ролик, его JSON и их записи остаются в карантине; итоговая сводка считает такие записи отдельно от конфликтов и удалённых вручную файлов. Занятое имя оставляет всю пару в карантине. Для применения нужна поддержка жёстких ссылок на той же файловой системе. Поведение возврата `dedupe` не меняется.
+
+## Google Takeout: `sidecar`
+
+Распакуйте экспорт Google Takeout в отдельную копию, сохранив структуру папок и соседство файлов. Типичные сочетания: `Sample.jpg` и `Sample.jpg.supplemental-metadata.json`, `Sample.heic` и `Sample.heic.json`, `Clip.mp4` и `Clip.mp4.supplemental-metad.json`. Распознаются и варианты нумерации `(1)`. Поддерживаются JPEG, HEIC и MP4/MOV/M4V; для распознанного неподдерживаемого медиа перенос тегов не выполняется и его JSON остаётся на месте.
+
+Сначала ищется сосед по имени (включая вариант с номером и `title` из JSON, без учёта регистра при необходимости); используются также однозначное совпадение основы или префикса длинного имени. Для одноимённых копий в других папках нужна дата в пределах 36 часов от `photoTakenTime` либо единственная поддерживаемая копия без даты. Не считайте совпадение автоматически достоверным: проверьте выборку до записи.
+
+- Из JSON переносятся дата съёмки (UTC), координаты (пара `0,0` считается отсутствующей), описание и для фото — недостающие имена людей как ключевые слова XMP. Счётчики просмотров, избранное, статус архива/корзины, URL и время загрузки не переносятся.
+- `--apply` позволяет ExifTool записывать недостающие теги прямо в исходные медиа с сохранением времени модификации; отдельную резервную копию исходника ExifTool здесь не создаёт. После записи теги читаются повторно. При подтверждении, либо если всё уже заполнено, JSON перемещается с сохранением относительного пути в `_merged_sidecars` (`merge_info.jsonl`). Если подходящего медиа нет, JSON помещается в `_orphan_sidecars` (`orphan_info.jsonl`). При однозначном совпадении с медиа в штатных `_short_video` или `_duplicates` JSON перемещается к нему.
+- `--limit` ограничивает выборку для пробного запуска (отдельно пары, отложенные и отсутствующие медиа), `--show` только ограничивает печать предложений по тегам. `--max-batches` ограничивает цикл пар, **не** отдельные перемещения JSON к карантинным или отсутствующим медиа. Для первого применения лучше взять небольшой отдельный корень, а не полагаться на лимиты.
+
+```sh
+TAKEOUT="$HOME/Private Media/Takeout Copy"
+media-tools sidecar --root "$TAKEOUT" --workdir "$WORK/sidecar" --limit 20 --show 20
+# Просмотрите полный запуск, если собираетесь применять ко всему корню:
+media-tools sidecar --root "$TAKEOUT" --workdir "$WORK/sidecar" --batch-size 500
+media-tools sidecar --root "$TAKEOUT" --workdir "$WORK/sidecar" --batch-size 500 --apply
+media-tools sidecar --root "$TAKEOUT" --revert
+media-tools sidecar --root "$TAKEOUT" --revert --apply
+```
+
+**Возврат восстанавливает только JSON**, не старые теги и не прежние байты медиа. Для отмены записи тегов нужна резервная копия исходников. JSON, присоединённые к медиа в карантине, возвращайте вместе с медиа через `short-video --revert` или `dedupe --revert` соответственно.
+
+Автоматический `repair` и повтор записи в `sidecar` не выполняются. При записи
+ExifTool с `-m` уже обработал проверенный случай нарушения порядка записей IFD0:
+теги считались обратно, пиксели не изменились, JSON ушёл в архив после проверки.
+При ошибке не запускайте повтор автоматически: запись метаданных выполняется на
+исходном файле, а ошибка не доказывает, что файл остался неизменным.
+
+## Пакетный автоповорот: `autorotate`
+
+Поворот определяется по EXIF или матрице отображения видео, без ИИ и анализа
+содержимого. JPEG (`.jpg`, `.jpeg`) поворачивается или отражается без потери качества
+через `jpegtran -perfect` (без обрезки); `exiftool` нормализует ориентацию и удаляет
+устаревшую миниатюру EXIF. MP4/MOV/M4V с одним потоком H.264 и поворотом на 90°, 180°
+или 270° перекодируется через FFmpeg с `libx264`; аудио копируется без перекодирования.
+Нужны Linux с `/proc`, `exiftool`, `jpegtran` (в Debian — `libjpeg-turbo-progs`),
+`ffmpeg` и `ffprobe`.
+RAW, HEIC, другие форматы, нетипичные матрицы и видео с дополнительными типами
+потоков не обрабатываются. Файлы без тега или уже правильно ориентированные
+пропускаются; скрытые файлы, ссылки и карантины не обходятся.
+
+Укажите в `.env` два существующих непересекающихся каталога (выходной — без ссылок):
+
+```dotenv
+LIBRARY="/path/to/Photo Library"
+AUTOROTATE_OUTPUT="/path/to/Rotated Copies"
+```
+
+```sh
+make autorotate        # диагностика и итоговые счётчики, без записи
+make autorotate-apply  # создать проверенные копии с теми же относительными путями
+media-tools autorotate --root '/path/to/Photo Library' --output-dir '/path/to/Rotated Copies' [--apply]
+```
+
+В последней строке `--apply` необязателен. Исходники и уже существующие результаты
+не перезаписываются. Ошибки выводятся пофайлово и группируются по типу; пропуски
+и планируемые повороты учитываются только в итоговых счётчиках. Неподдерживаемые
+файлы отмечаются отдельно. С `--apply` только для проверенного предупреждения
+ExifTool о порядке записей IFD0 сначала исправляется временная JPEG-копия и
+один раз повторяется разбор ориентации. Публикуется только проверенный результат
+поворота, не временная копия. Ненулевой код означает, что не всё удалось.
+Используйте отдельный каталог результатов под своим контролем, не
+псевдоним библиотеки через bind mount. Не перемещайте каталоги и не меняйте исходники
+во время работы.
+
+## Диагностика и восстановление копий: `repair`
+
+```dotenv
+LIBRARY="/path/to/Photo Library"
+REPAIR_OUTPUT="/path/to/Repair Copies"
+REPAIR_OPTS='--path "album/shot.heic" --error-log "/path/to/private/repair.jsonl"'
+```
+
+```sh
+make repair        # только проблемы: итог по типам и строка JSONL на проблему
+make repair-apply  # проверенные копии; REPAIR_OUTPUT должен уже существовать
+media-tools repair --root '/path/to/Photo Library' --errors '/path/to/private/repair.jsonl' \
+  --output-dir '/path/to/Repair Copies' --error-log '/path/to/private/apply.jsonl' --apply
+```
+
+Без `--path` (можно повторять) и `--errors` проверяется всё допущенное дерево;
+`--batch-size` по умолчанию 500, `--max-batches` ограничивает число пачек.
+Без `--apply` выходной каталог не нужен. Журнал дописывается вне библиотеки
+(по умолчанию `repair-errors.jsonl` в каталоге состояния); входной журнал должен
+быть отдельным файлом. Ошибки, в том числе некорректные строки журнала, дают
+ненулевой код, но не мешают обработать остальные файлы.
+
+Поддерживаются копия с исправленным расширением, узкий ремонт порядка EXIF IFD0
+без изменения пикселей и тегов, и перепаковка фрагментированных MP4/MOV с проверкой
+дорожек и пакетов. Точный Takeout-компаньон копируется под новым именем, неоднозначный
+блокирует запись. Имена сохраняют исходную основу; конфликты не перезаписываются.
+Используйте отдельный каталог под своим контролем, без ссылок и доступа на запись
+для других пользователей. Не перемещайте каталоги во время обработки.
+
+`--fallback` (в Make — в `REPAIR_OPTS`) разрешает перекодирование только с `--apply`:
+в JPEG — непрозрачный 8-битный RGB PNG без дополнительных чанков, ошибочно названный
+JPEG; в MP4/H.264 — после отказа безопасной перепаковки, только в строгом режиме,
+без удаления дорожек и с проверкой аудиопакетов. Если проверка не проходит, копия
+не записывается. RAW/HEIC, анимация, прозрачность, отсутствующий `moov`, неоднозначная
+ориентация и нормализация исправной библиотеки не входят в область восстановления.
+Интеграции с `sidecar` и `dedupe` нет: отпечатки дублей автоматически не обновляются.
+
+## Одно видео: `video info`, `render`, `stabilize`
+
+```sh
+media-tools video info "$INPUT"
+# Предварительная проверка задания, без рендера:
+media-tools video render "$INPUT" "$WORK/rendered.mp4" --profile mp4-h264
+# Перекодирование отдельной копии:
+media-tools video render "$INPUT" "$WORK/rendered.mp4" --profile mp4-h264 --apply
+# Стабилизация: сначала проверка задания, потом два прохода FFmpeg:
+media-tools video stabilize "$INPUT" "$WORK/stabilized.mp4" --profile mp4-h264
+media-tools video stabilize "$INPUT" "$WORK/stabilized.mp4" --profile mp4-h264 --apply
+```
+
+Список профилей: `media-tools video render --help`. `mp4-h264` и `mkv-h264` используют `libx264` на CPU, `mp4-hevc` — `libx265`. `original` (по умолчанию) требует то же расширение, что у исходника, и поддерживает входные H.264, HEVC, MJPEG и MPEG-4; это не побайтовое копирование. `--encoder nvidia` доступен для H.264, требует `h264_nvenc` и подходящую среду. `--hw-decode` пробует CUDA-декодирование для поддерживаемых вариантов H.264/HEVC. `render --stabilize` включает ту же двухпроходную стабилизацию; если вход уже помечен как стабилизированный, повторный запуск с ней не создаёт новую копию.
+
+Каталог результата должен существовать и поддерживать жёсткие ссылки. Результат и соседний `<выход>.json` (например, `rendered.mp4.json`) публикуются без перезаписи; исходник на месте не заменяется. Публикации предшествуют проверки размера, длительности (отклонение не больше 1% или 0,1 с, если это больше), свойств аудио, метаданных и потоков. Отчёт содержит сравнение `ffprobe` до и после, `changes` и проверки пакетов потоков данных. Строгий режим не публикует результат при обнаруженных расхождениях метаданных или потоков.
+
+`--preview` **не означает dry run**: вместе с `--apply` он создаёт файлы и разрешает отражённые в отчёте отличия метаданных и вспомогательных потоков (например, другой идентификатор MP4-контейнера или отсутствие вспомогательного потока). Проверки размера, длительности, числа аудиопотоков, частоты дискретизации и числа каналов продолжают действовать. Используйте при осознанном согласии на эти отличия и с отдельным именем, затем проверьте отчёт и воспроизведение.
+
+```sh
+media-tools video render "$INPUT" "$WORK/rendered-preview.mp4" \
+  --profile mp4-h264 --preview --apply
+```
+
+## Если что-то пошло не так
+
+| Симптом | Что проверить |
+| --- | --- |
+| Команда или фильтр не найдены | Активируйте venv или запустите из корня с `PYTHONPATH=src`. Проверьте `PATH`, версии и возможности FFmpeg; при необходимости задайте `--czkawka`. Не добавляйте `--apply`, пока не заработает просмотр. |
+| План дублей устарел или не соответствует корню | Верните правильный путь к корню и карантину или пересоздайте план и повторите проверку. Не отключайте проверку и не подменяйте отпечатки. |
+| Мало результатов, есть пропуски или ошибки | Проверьте итоговые счётчики, вывод stderr, JSONL ошибок и полный план, а не только первые строки. Проверьте исключения, формат, порог, защищённые пары и права чтения. Успешный код выхода сам по себе не доказывает, что всё дерево прочитано и все файлы обработаны. |
+| Не удалось переместить, вернуть или опубликовать | Проверьте права на источник, целевой и рабочий каталоги, занятые имена, символьные ссылки и доступное место. При карантине используйте каталог внутри исходного корня на той же файловой системе; для видео проверьте поддержку жёстких ссылок. Не удаляйте журналы и не перезаписывайте конфликтующие файлы ради повтора. |
+| Строгий рендер не прошёл проверку | Прочитайте сообщение о различиях. `video render` не вызывает `repair`: на проверенном фрагментированном MP4 перепаковка сохранила пакеты, но рендер по-прежнему отказал из-за служебных тегов контейнера (например, `compatible_brands`). Выберите совместимый профиль или, только если различия допустимы, создайте отдельную копию с `--preview --apply`. |
+
+## Тесты
+
+Синтетические проверки, из корня репозитория (с установленным пакетом можно опустить `PYTHONPATH=src`):
+
+```sh
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+Проверка стабилизации в этой группе пропускается, если нет нужных программ, кодировщика или фильтров FFmpeg. Нативная интеграция запускается отдельно: положите хотя бы два визуально различных JPEG в `test/example/`, предоставьте Czkawka, ExifTool, FFmpeg и `ffprobe`, затем из корня выполните:
+
+```sh
+make test-media
+```
+
+Интеграция проверяет точные и похожие дубли фото/видео, строгий порог (4,8 / 5,0 / 5,2 с), стабилизацию, переименование и чтение записанных тегов Takeout через ExifTool. При отсутствии инструментов или образцов она завершается ошибкой, а не пропуском. Имена и SHA-256 образцов проверяются до и после; изменения выполняются над отдельными копиями и синтетическими видео. Результаты, планы и журналы сохраняются в новом игнорируемом `test/example-fixed/native-*`. Не коммитьте и не публикуйте ни `test/example/`, ни `test/example-fixed/`; для тестов с личными фото используйте только свои разрешённые локальные копии. Обе группы принимают `MEDIA_TOOLS_CONSOLE=/абсолютный/путь/к/media-tools` для проверки установленной команды вместо `python -m media_tools`.
+
+## Что не входит
+
+Не включены устаревшие пакетная обработка CuVista, замена исходников, общий ремонт произвольных повреждений медиа, сценарии ИИ и миграция старого каталога коротких видео.

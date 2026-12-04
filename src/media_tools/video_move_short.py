@@ -16,7 +16,8 @@ Commands:
   media-tools short-video --root DIR [--apply]            move short videos (dry run unless --apply)
   media-tools short-video --root DIR --revert [--apply]   put back the files that are still in the folder; their
                                            records go to reverted.jsonl, records of files you
-                                           deleted go to deleted.jsonl, the journal is emptied
+                                           deleted go to deleted.jsonl. Missing original directories
+                                           are not recreated; affected files stay in quarantine.
 
 Safety rules:
   * a video with an image of the same name in the same folder (Live Photo) stays unless
@@ -35,6 +36,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from .photo_common import ErrorLog, add_batch_arguments, batches, positive_int, require_root, within
@@ -174,16 +176,38 @@ def do_move(args, root, dest):
     return 1 if log.count else 0
 
 
-def do_revert(args, dest):
+@contextmanager
+def open_revert_directory(root, directory):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        for component in directory.relative_to(root).parts:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def restore_without_clobber(root, held, target):
+    with (open_revert_directory(root, held.parent) as source_fd,
+          open_revert_directory(root, target.parent) as target_fd):
+        # A concurrent arrival at the destination must never be replaced.
+        os.link(held.name, target.name, src_dir_fd=source_fd, dst_dir_fd=target_fd, follow_symlinks=False)
+        os.unlink(held.name, dir_fd=source_fd)
+
+
+def do_revert(args, dest, *, existing_dirs_only=False):
     records = read_records(dest / JOURNAL)
     groups = {}
     for record in records:
         if Path(record["name"]).name != record["name"]:
             raise ValueError(f"invalid journal filename: {record['name']}")
         within(dest, dest / record["name"])
-        within(args.root, Path(record["from"]))
+        within(args.root, Path(record["from"]), allow_leaf_symlink=existing_dirs_only)
         groups.setdefault(int(record["index"]), []).append(record)
-    keep, restored, gone, conflicts, leftovers = [], 0, 0, 0, 0
+    keep, restored, gone, conflicts, leftovers, missing_dirs = [], 0, 0, 0, 0, 0
     only = getattr(args, "revert_match", None)
     for index in sorted(groups):
         group = groups[index]
@@ -192,7 +216,17 @@ def do_revert(args, dest):
             continue
         video = next((r for r in group if r.get("kind") == "video"), None)
         video_present = (dest / video["name"]).is_file() if video else None
-        for record in group:
+        if existing_dirs_only and video_present is not False:
+            pending = [Path(r["from"]) for r in group if (dest / r["name"]).is_file()]
+            if any(not target.parent.is_dir() for target in pending):
+                missing_dirs += len(group)
+                keep.extend(group)
+                continue
+            if any(os.path.lexists(target) for target in pending):
+                conflicts += len(group)
+                keep.extend(group)
+                continue
+        for position, record in enumerate(group):
             held = dest / record["name"]
             target = Path(record["from"])
             if video_present is False or (video_present is None and not held.is_file()):
@@ -205,13 +239,24 @@ def do_revert(args, dest):
                 conflicts += 1
                 keep.append(record)
             else:
-                restored += 1
                 if args.apply:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    os.rename(held, target)
+                    if existing_dirs_only:
+                        try:
+                            restore_without_clobber(args.root, held, target)
+                        except OSError as error:
+                            print(f"restore failed for {target}: {error}", file=sys.stderr)
+                            conflicts += len(group) - position
+                            keep.extend(group[position:])
+                            break
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        os.rename(held, target)
                     append_record(dest / REVERTED, dict(record, reverted=now()))
+                restored += 1
+    retained = (f"conflicts kept in journal {conflicts}, missing original directory {missing_dirs}"
+                if existing_dirs_only else f"kept in journal {conflicts}")
     print(f"{'restored' if args.apply else 'would restore'} {restored}, deleted by hand {gone} "
-          f"({leftovers} stray files left in the folder), kept in journal {conflicts}")
+          f"({leftovers} stray files left in the folder), {retained}")
     if args.apply:
         if records:
             rewrite_records(dest / JOURNAL, keep)
@@ -232,7 +277,7 @@ def main(argv=None):
     args.root = require_root(args.root)
     dest = within(args.root, (args.dest or args.root / "_short_video").absolute())
     if args.revert:
-        return do_revert(args, dest)
+        return do_revert(args, dest, existing_dirs_only=True)
     if not math.isfinite(args.max_seconds) or args.max_seconds <= 0:
         parser.error("--max-seconds must be positive and finite")
     if not shutil.which("ffprobe"):

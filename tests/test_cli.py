@@ -42,6 +42,50 @@ class CliTest(unittest.TestCase):
         self.assertIn("invalid choice", self.cli("unknown", status=2).stderr)
         self.assertIn("--root", self.cli("dedupe", "--mode", "dup", status=2).stderr)
 
+    def test_short_video_revert_only_restores_into_existing_directories(self):
+        root = self.work / "library"
+        held = root / "_short_video"
+        held.mkdir(parents=True)
+        (root / "existing").mkdir()
+        occupied = root / "existing" / "occupied.mp4"
+        occupied.write_bytes(b"original")
+        records = []
+        for index, folder, name in [(1, "missing/album", "held.mp4"), (2, "existing", "restore.mp4"),
+                                    (3, "missing/album", "deleted.mp4"), (4, "existing", "occupied.mp4")]:
+            for kind, filename in [("video", name), ("sidecar", name + ".supplemental-metadata.json")]:
+                record = {"index": index, "name": f"{index}_{filename}", "kind": kind,
+                          "from": str(root / folder / filename)}
+                records.append(record)
+                if (index, kind) != (3, "video"):
+                    (held / record["name"]).write_bytes(kind.encode())
+        journal = held / "move_info.jsonl"
+        journal.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        original_journal = journal.read_bytes()
+        args = ("short-video", "--root", root, "--revert")
+        preview = self.cli(*args, status=1)
+        self.assertEqual(journal.read_bytes(), original_journal)
+        self.assertFalse((root / "missing").exists())
+        self.assertFalse((root / "existing" / "restore.mp4").exists())
+        self.assertFalse((held / "deleted.jsonl").exists())
+        applied = self.cli(*args, "--apply", status=1)
+        self.assertFalse((root / "missing").exists())
+        self.assertEqual(preview.stdout.replace("would restore", "restored"), applied.stdout)
+        self.assertIn("restored 2, deleted by hand 2", applied.stdout)
+        self.assertIn("missing original directory 2", applied.stdout)
+        for record in records:
+            index, kind = record["index"], record["kind"]
+            if index == 2:
+                self.assertEqual(Path(record["from"]).read_bytes(), kind.encode())
+                self.assertFalse((held / record["name"]).exists())
+            elif (index, kind) == (3, "video"):
+                self.assertFalse((held / record["name"]).exists())
+            else:
+                self.assertEqual((held / record["name"]).read_bytes(), kind.encode())
+        self.assertEqual(occupied.read_bytes(), b"original")
+        self.assertEqual([json.loads(line) for line in journal.read_text().splitlines()], records[:2] + records[6:])
+        self.assertEqual([json.loads(line)["index"] for line in (held / "reverted.jsonl").read_text().splitlines()], [2, 2])
+        self.assertEqual([json.loads(line)["index"] for line in (held / "deleted.jsonl").read_text().splitlines()], [3, 3])
+
     def test_exact_dedupe_saved_plan_staleness_apply_and_restore(self):
         root = self.work / "library"
         copies = root / "copies"
